@@ -1,0 +1,8 @@
+node_modules/
+screenshots/
+verification/
+assets/source_mercedes_amg_gt3.glb
+mercedes-amg-gt3-webgpu.html
+.DS_Store
+__pycache__/
+*.log

@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mercedes-AMG GT3 · WebGPU 实时光影展厅</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><circle cx='32' cy='32' r='30' fill='%230b0d12' stroke='%23d8dee6' stroke-width='3'/><path fill='%23e7ebef' d='M32 3 36 30 57 46 32 36 7 46 28 30Z'/><path fill='%23949ea9' d='M32 3 32 33 7 46 32 36 57 46 36 30Z'/></svg>" />
+  <style>
+    :root {
+      --bg-panel: rgba(11, 14, 20, 0.72);
+      --border: rgba(255, 255, 255, 0.13);
+      --border-strong: rgba(255, 255, 255, 0.28);
+      --text: #f0f4f9;
+      --muted: #98a4b5;
+      --silver: #e7ebef;
+      --steel: #717b86;
+      --amg-red: #e01a22;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #080a0f; color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
+      user-select: none;
+      -webkit-font-smoothing: antialiased;
+    }
+    #viewport { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
+    #viewport:active { cursor: grabbing; }
+
+    /* Loader */
+    #loader {
+      position: fixed; inset: 0; z-index: 40;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+      background: radial-gradient(circle at 50% 42%, #181e28 0%, #080a0f 74%);
+      transition: opacity 0.6s ease, visibility 0.6s ease;
+    }
+    #loader.hidden { opacity: 0; visibility: hidden; pointer-events: none; }
+    .amg-stripes { display: flex; gap: 3px; height: 4px; width: 96px; margin-bottom: 4px; }
+    .amg-stripes span:nth-child(1) { flex: 1; background: var(--silver); transform: skewX(-24deg); }
+    .amg-stripes span:nth-child(2) { flex: 1; background: var(--steel); transform: skewX(-24deg); }
+    .amg-stripes span:nth-child(3) { flex: 1; background: var(--amg-red); transform: skewX(-24deg); }
+    .loader-title { font-size: 26px; font-weight: 700; letter-spacing: 0.22em; text-indent: 0.22em; }
+    .loader-sub { font-size: 11px; letter-spacing: 0.26em; color: #b7c2d0; text-transform: uppercase; }
+    .loader-bar { width: 240px; height: 2px; background: rgba(255,255,255,0.12); overflow: hidden; border-radius: 2px; }
+    .loader-fill {
+      width: 36%; height: 100%;
+      background: linear-gradient(90deg, transparent, var(--silver), #fff);
+      animation: slide 1.15s ease-in-out infinite;
+    }
+    @keyframes slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(340%); } }
+    #loader-msg { font-size: 12px; color: var(--muted); }
+
+    /* WebGPU Error */
+    #webgpu-error {
+      position: fixed; inset: 0; z-index: 50; display: none;
+      align-items: center; justify-content: center; padding: 24px;
+      background: rgba(8, 10, 15, 0.94);
+    }
+    #webgpu-error.visible { display: flex; }
+    .err-card {
+      max-width: 520px; padding: 26px 30px; border-radius: 16px;
+      background: rgba(18, 22, 32, 0.95); border: 1px solid rgba(255, 110, 110, 0.35);
+    }
+    .err-card h2 { font-size: 18px; margin-bottom: 10px; color: #ffadad; }
+    .err-card p { font-size: 13px; line-height: 1.7; color: #d6dfec; }
+
+    /* HUD */
+    #hud { position: fixed; inset: 0; pointer-events: none; z-index: 10; transition: opacity 0.28s ease; }
+    #hud.hidden { opacity: 0; }
+    #hud.hidden * { pointer-events: none !important; }
+
+    /* Top Left Brand Header */
+    .brand-card {
+      position: absolute; top: 20px; left: 22px; pointer-events: auto;
+      padding: 13px 18px; border-radius: 14px;
+      background: var(--bg-panel); border: 1px solid var(--border);
+      backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .credits {font-size:11px;color:#aab8c8;line-height:1.65;max-width:242px;}
+    .credits summary {cursor:pointer;}
+    .credits a {color:#d1eaff;text-underline-offset:3px;}
+    .brand-row { display: flex; align-items: center; gap: 11px; }
+    .brand-bars { display: flex; gap: 2.5px; height: 22px; align-items: stretch; }
+    .brand-bars span { width: 4px; border-radius: 1px; transform: skewX(-18deg); }
+    .brand-bars span:nth-child(1) { background: var(--silver); }
+    .brand-bars span:nth-child(2) { background: var(--steel); }
+    .brand-bars span:nth-child(3) { background: var(--amg-red); }
+    .brand-title { font-size: 16px; font-weight: 700; letter-spacing: 0.08em; }
+    .brand-sub { font-size: 11px; letter-spacing: 0.14em; color: var(--muted); text-transform: uppercase; }
+    .brand-meta {
+      display: flex; align-items: center; gap: 10px; font-size: 11px; color: #b8c4d4;
+      border-top: 1px solid rgba(255,255,255,0.08); padding-top: 6px;
+    }
+    .badge-gpu {
+      padding: 2px 7px; border-radius: 99px; font-size: 10px; font-weight: 600;
+      letter-spacing: 0.08em; background: rgba(224, 26, 34, 0.16); color: #fafafa;
+      border: 1px solid rgba(224, 26, 34, 0.36);
+    }
+
+    /* Right Control Panel */
+    .control-panel {
+      position: absolute; top: 20px; right: 22px; width: 298px; pointer-events: auto;
+      padding: 15px 16px; border-radius: 16px;
+      background: var(--bg-panel); border: 1px solid var(--border);
+      backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+      display: flex; flex-direction: column; gap: 14px;
+    }
+    .sec-head {
+      display: flex; justify-content: space-between; align-items: center; gap: 8px;
+      font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: var(--muted);
+      text-transform: uppercase; margin-bottom: 8px; white-space: nowrap;
+    }
+    .sec-val {
+      color: var(--text); font-weight: 500; font-size: 11px; letter-spacing: 0.01em;
+      text-transform: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+
+    /* Paint Swatches */
+    .swatch-row { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+    .swatch {
+      position: relative; width: 32px; height: 32px; border-radius: 50%; cursor: pointer;
+      border: 2px solid rgba(255,255,255,0.22);
+      background: radial-gradient(circle at 32% 28%, rgba(255,255,255,0.42), var(--swatch-color) 48%, rgba(0,0,0,0.45) 100%);
+      transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+    .swatch[data-paint=livery] {background:linear-gradient(125deg,#f3f4f5 42%,#151719 43% 57%,#b3b7bd 58% 65%,#131518 66%)}
+    .swatch:hover { transform: scale(1.1); border-color: rgba(255,255,255,0.7); }
+    .swatch.active {
+      border-color: #ffffff;
+      box-shadow: 0 0 0 2px rgba(224, 26, 34, 0.7), 0 4px 12px rgba(0,0,0,0.5);
+      transform: scale(1.08);
+    }
+
+    /* Environment Buttons */
+    .env-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .pill-btn {
+      padding: 7px 6px; border-radius: 9px; font-size: 11px; font-weight: 500;
+      color: #c8d2e0; background: rgba(255,255,255,0.05);
+      border: 1px solid rgba(255,255,255,0.10); cursor: pointer;
+      transition: all 0.18s ease; text-align: center;
+    }
+    .pill-btn:hover { background: rgba(255,255,255,0.12); color: #fff; }
+    .pill-btn.active {
+      background: rgba(224, 26, 34, 0.22); color: #fff;
+      border-color: rgba(228, 232, 238, 0.65);
+      box-shadow: inset 0 0 12px rgba(224, 26, 34, 0.18);
+    }
+
+    /* Light Sweep Slider */
+    .slider-wrap { display: flex; flex-direction: column; gap: 8px; }
+    input[type="range"] {
+      -webkit-appearance: none; appearance: none; width: 100%; height: 4px;
+      border-radius: 99px; background: rgba(255,255,255,0.16); outline: none; cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none; width: 14px; height: 14px; border-radius: 50%;
+      background: #fff; border: 2px solid var(--silver);
+      box-shadow: 0 0 8px rgba(224, 26, 34, 0.6);
+    }
+    .toggle-row { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+    .pill-btn.recording {
+      background: rgba(227, 27, 35, 0.28); border-color: rgba(255, 100, 100, 0.7); color: #ffd4d4;
+    }
+
+    /* Bottom Camera Dock */
+    .cam-dock {
+      position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%);
+      pointer-events: auto; display: flex; align-items: center; gap: 6px;
+      padding: 8px 10px; border-radius: 14px;
+      background: var(--bg-panel); border: 1px solid var(--border);
+      backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px);
+      max-width: calc(100vw - 32px); overflow-x: auto;
+    }
+    .cam-btn {
+      padding: 7px 13px; border-radius: 9px; font-size: 12px; font-weight: 500; white-space: nowrap;
+      color: #c9d4e2; background: rgba(255,255,255,0.04);
+      border: 1px solid transparent; cursor: pointer; transition: all 0.18s ease;
+    }
+    .cam-btn:hover { background: rgba(255,255,255,0.11); color: #fff; }
+    .cam-btn.active {
+      background: rgba(255,255,255,0.15); color: #fff; border-color: var(--border-strong);
+    }
+    .dock-sep { width: 1px; height: 18px; background: rgba(255,255,255,0.14); margin: 0 2px; }
+
+    /* Bottom Right Hints */
+    .hint-pill {
+      position: absolute; bottom: 22px; right: 22px;
+      padding: 6px 12px; border-radius: 99px; font-size: 11px; color: var(--muted);
+      background: rgba(11, 14, 20, 0.56); border: 1px solid rgba(255,255,255,0.09);
+      backdrop-filter: blur(12px);
+    }
+
+    /* Toast */
+    #toast {
+      position: fixed; top: 24px; left: 50%; transform: translate(-50%, -14px); z-index: 30;
+      padding: 8px 16px; border-radius: 99px; font-size: 12px; color: #fff;
+      background: rgba(15, 22, 34, 0.88); border: 1px solid rgba(228, 232, 238, 0.4);
+      opacity: 0; pointer-events: none; transition: opacity 0.25s ease, transform 0.25s ease;
+    }
+    #toast.show { opacity: 1; transform: translate(-50%, 0); }
+    #compact-settings {display:none}
+    @media (max-width:1340px) {.hint-pill {display:none}}
+    @media (max-width:830px), (max-height:540px) {
+      #compact-settings {display:block;position:absolute;right:12px;top:12px;pointer-events:auto;padding:10px 15px;background:#101620ed}
+      .control-panel {display:none;top:56px;right:12px;max-height:calc(100dvh - 126px);overflow:auto;z-index:2}
+      .expanded .control-panel {display:flex}
+      .brand-card {top:12px;left:12px;padding:9px 12px;gap:3px;max-width:calc(100% - 94px)}
+      .brand-title {font-size:12px}.brand-sub {font-size:9px}.brand-meta {display:none}
+      .brand-row {gap:8px}.credits {font-size:10px}
+      .cam-dock {bottom:12px;max-width:calc(100vw - 24px)}
+      .cam-btn {padding:7px 9px}
+      .loader-sub {letter-spacing:0.055em;font-size:10px}.loader-title{font-size:20px}.control-panel{max-width:calc(100vw - 24px)}
+    }
+    @media(prefers-reduced-motion:reduce) { * {transition:none !important}.loader-fill {animation:none} }
+  </style>
+</head>
+<body>
+  <canvas id="viewport"></canvas>
+
+  <div id="loader">
+    <div class="amg-stripes"><span></span><span></span><span></span></div>
+    <div class="loader-title">MERCEDES-AMG GT3</div>
+    <div class="loader-sub">AFFALTERBACH MOTORSPORT · WEBGPU TSL SHOWCASE</div>
+    <div class="loader-bar"><div class="loader-fill"></div></div>
+    <div id="loader-msg">正在启动 WebGPU 实时渲染引擎...</div>
+  </div>
+
+  <div id="webgpu-error">
+    <div class="err-card">
+      <h2>需要支持 WebGPU 的浏览器</h2>
+      <p>本作品使用 Three.js r187 WebGPURenderer 与 TSL 物理节点着色器构建，请使用最新版 Chrome / Edge（开启硬件加速 WebGPU）打开。</p>
+      <p id="webgpu-error-detail" style="margin-top:10px;color:#ffb4b4;font-family:monospace;font-size:12px;"></p>
+    </div>
+  </div>
+
+  <div id="hud">
+    <div class="brand-card">
+      <div class="brand-row">
+        <div class="brand-bars"><span></span><span></span><span></span></div>
+        <div>
+          <div class="brand-title">Mercedes-AMG GT3</div>
+          <div class="brand-sub">C190 · FIA GT3 Customer Racing</div>
+        </div>
+      </div>
+      <div class="brand-meta">
+        <span class="badge-gpu">WebGPU · TSL</span>
+        <span id="fps-val">— FPS</span>
+        <span id="tri-val">-- tris</span>
+      </div>
+      <details class="credits">
+        <summary>vecarz · CC BY-NC-SA 4.0</summary>
+        <a target="_blank" rel="noopener" href="https://sketchfab.com/3d-models/mercedes-amg-gt3-wwwvecarzcom-6a3f7e3455064721b74b7f0b66427a07">Mercedes-AMG GT3 | www.vecarz.com</a><br>
+        原模型由 vecarz 发布于 Sketchfab。展厅版调整了比例、贴图压缩、灯具与材质。改编车模沿用
+        <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">署名－非商业性使用－相同方式共享 4.0</a>。
+      </details>
+    </div>
+
+    <button class="pill-btn" id="compact-settings" aria-controls="tuning" aria-expanded="false">调节</button>
+    <div class="control-panel" id="tuning">
+      <div>
+        <div class="sec-head">
+          <span>AMG 涂装</span>
+          <span class="sec-val" id="paint-name">原厂赛道涂装 · Motorsport Livery</span>
+        </div>
+        <div class="swatch-row" id="paint-swatches"></div>
+      </div>
+
+      <div>
+        <div class="sec-head"><span>实时光影实景</span></div>
+        <div class="env-grid">
+          <button class="pill-btn active" data-env="studio">蜂窝影棚</button>
+          <button class="pill-btn" data-env="sunset">落日海岸</button>
+          <button class="pill-btn" data-env="neon">暗夜隧道</button>
+        </div>
+      </div>
+
+      <div class="slider-wrap">
+        <div class="sec-head" style="margin-bottom:2px;">
+          <span>灯阵扫光角度</span>
+          <span class="sec-val" id="light-angle-val">0°</span>
+        </div>
+        <input type="range" aria-label="灯阵扫光角度" id="light-angle" min="0" max="360" value="0" step="1" />
+        <div class="toggle-row">
+          <button class="pill-btn" id="btn-autosweep">自动扫光</button>
+          <button class="pill-btn active" id="btn-lights">车灯：开启</button>
+        </div>
+      </div>
+
+      <div class="toggle-row">
+        <button class="pill-btn" id="btn-hud">隐藏界面 (H)</button>
+        <button class="pill-btn" id="btn-rec">录制短片 (C)</button>
+      </div>
+    </div>
+
+    <div class="cam-dock">
+      <button class="cam-btn active" data-cam="hero">1 前 45° 主视觉</button>
+      <button class="cam-btn" data-cam="front">2 直瀑格栅前脸</button>
+      <button class="cam-btn" data-cam="side">3 宽体赛道侧面</button>
+      <button class="cam-btn" data-cam="rear">4 碳纤尾翼扩散器</button>
+      <button class="cam-btn" data-cam="wheel">5 中锁轮毂卡钳</button>
+      <div class="dock-sep"></div>
+      <button class="cam-btn" data-cam="tour">6 电影巡礼</button>
+    </div>
+
+    <div class="hint-pill">左键环视 · 滚轮缩放 · L 开关车灯 · H 显隐 HUD</div>
+  </div>
+
+  <div id="toast"></div>
+
+  <!--__INLINE_GLB__-->
+  <!--__INLINE_BUNDLE__-->
+</body>
+</html>
